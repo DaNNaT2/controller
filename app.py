@@ -1,5 +1,4 @@
 import kivy
-kivy.require('2.3.1')
 
 from kivy.app import App
 from kivy.uix.button import Button
@@ -10,10 +9,20 @@ from kivy.uix.screenmanager import *
 from kivy.uix.modalview import ModalView
 from kivy.animation import Animation
 from kivy.uix.floatlayout import FloatLayout 
+from kivy.clock import Clock
+
 import socket
+import time
 from kivy.utils import platform
 if platform == 'android':
-    import bluetooth
+    from jnius import autoclass
+    from plyer import wifi
+    BluetoothAdapter = autoclass('android.bluetooth.BluetoothAdapter')
+    BluetoothDevice = autoclass('android.bluetooth.BluetoothDevice')
+    BluetoothSocket = autoclass('android.bluetooth.BluetoothSocket')
+    UUID = autoclass('java.util.UUID')
+
+
 
 class MyApp(App):
     def build(self):
@@ -21,6 +30,17 @@ class MyApp(App):
         screens = [Menu(), Devices(), Controler()]
         for i in screens:
             ScrManager.add_widget(i)
+        if platform == 'android':
+            from android import mActivity
+            from android.runnable import run_on_ui_thread
+            
+            @run_on_ui_thread
+            def on_pause():
+                return True
+                
+            @run_on_ui_thread  
+            def on_resume():
+                pass
         return ScrManager
 
 class Menu(Screen):
@@ -67,9 +87,12 @@ class Devices(Screen):
 class Controler(Screen):
     def __init__(self, name="Control"):
         super(Controler, self).__init__(name=name)
-        self.connection_type = None  # Добавляем инициализацию connection_type
-        self.wifi_socket = None  # Добавляем инициализацию wifi_socket
-        self.bt_socket = None  # Добавляем инициализацию bt_socket
+        self.connection_type = None
+        self.wifi_socket = None
+        self.bt_socket = None
+        self.connection_check_timer = None 
+        if platform == 'android':
+            self.request_android_permissions()
 
         main_layout = BoxLayout(orientation='vertical')
         
@@ -80,44 +103,43 @@ class Controler(Screen):
 
         self.light_button = Button(text='Свет',
             size_hint=(None, None),
-            size=(60, 60),
-            pos_hint={'x': 0, 'center_y': 0.5},
+            size=(70, 70),
+            pos_hint={'center_x': 0.5, 'center_y': 0.5},
             background_normal='',
             background_color=(0.5, 0.5, 0.5, 1))
         
-        back = Button(text='назад',
+        back = Button(text='Назад',
             size_hint=(None, None),
-            size=(50, 50), 
-            pos_hint={'x': 1-0.06, 'center_y': 0 + 0.05})
+            size=(100, 50), 
+            pos_hint={'right': 0.95, 'y': 0.05})
         
-        left = Button(text='>',
+        left = Button(text='<',
             size_hint=(None, None),
             size=(60, 60), 
-            pos_hint={'x': 0.5 + 0.15, 'center_y': 0.5 })
+            pos_hint={'center_x': 0.35, 'center_y': 0.5})
         
-        right = Button(text='<',
+        right = Button(text='>',
             size_hint=(None, None),
             size=(60, 60), 
-            pos_hint={'x': 0.5 - 0.15, 'center_y': 0.5})
+            pos_hint={'center_x': 0.65, 'center_y': 0.5})
         
         top = Button(text='^',
             size_hint=(None, None),
             size=(60, 60), 
-            pos_hint={'x': 0.5, 'center_y': 0.5 + 0.15})
+            pos_hint={'center_x': 0.5, 'center_y': 0.65})
         
         down = Button(text='v',
             size_hint=(None, None),
             size=(60, 60), 
-            pos_hint={'x': 0.5 , 'center_y': 0.5 - 0.15})
+            pos_hint={'center_x': 0.5, 'center_y': 0.35})
         
         float_layout.add_widget(left)
         float_layout.add_widget(right)
         float_layout.add_widget(top)
         float_layout.add_widget(down)
-
         float_layout.add_widget(back)
-        
         float_layout.add_widget(self.light_button)
+
         main_layout.add_widget(float_layout)
         
         self.add_widget(main_layout)
@@ -130,46 +152,74 @@ class Controler(Screen):
 
         self.light_state = False
         
-        self.light_button.bind(on_press=lambda x: self.send_command('LIGHT_TOGGLE'))
+        self.light_button.bind(
+            on_press=self.highlight_light_button,
+            on_release=lambda instance: [self.unhighlight_light_button(instance), self.toggle_light(instance)]
+        )
         left.bind(on_press=lambda x: self.send_command('LEFT'))
         right.bind(on_press=lambda x: self.send_command('RIGHT'))
         top.bind(on_press=lambda x: self.send_command('FORWARD'))
         down.bind(on_press=lambda x: self.send_command('BACKWARD'))
+
+    def request_android_permissions(self):
+        try:
+            from android.permissions import request_permissions, Permission
+            permissions = [
+                Permission.INTERNET,
+                Permission.ACCESS_WIFI_STATE,
+                Permission.ACCESS_NETWORK_STATE,
+                Permission.BLUETOOTH,
+                Permission.BLUETOOTH_ADMIN,
+                Permission.ACCESS_COARSE_LOCATION,
+                Permission.ACCESS_FINE_LOCATION,
+                Permission.BLUETOOTH_CONNECT,
+                Permission.BLUETOOTH_SCAN
+            ]
+            request_permissions(permissions)
+        except Exception as e:
+            print(f"Ошибка запроса разрешений: {e}")
 
     def goBack(self):
         self.manager.transition.direction = "left"
         self.manager.current = "device"
 
     def highlight_light_button(self, instance):
-        """Подсвечивает кнопку при нажатии"""
         instance.background_color = (0.7, 0.7, 0.7, 1)
     
     def unhighlight_light_button(self, instance):
-        """Возвращает обычный цвет кнопки при отпускании"""
         if self.light_state:
-            instance.background_color = (0.2, 0.6, 1, 1)  # Синий (включено)
+            instance.background_color = (0.2, 0.6, 1, 1)
         else:
-            instance.background_color = (0.5, 0.5, 0.5, 1)  # Серый (выключено)
+            instance.background_color = (0.5, 0.5, 0.5, 1)
     
     def toggle_light(self, instance):
-        """Переключает состояние кнопки 'Свет'"""
         self.light_state = not self.light_state
-        
+
         if self.light_state:
-            # Включено - синий цвет
-            instance.background_color = (0.2, 0.6, 1, 1)  # Синий
-            instance.text = 'Свет'
-            # Здесь можно добавить код для включения света
-            print("Свет включен")
+            command = 'LIGHT_ON'
+            instance.background_color = (0.2, 0.6, 1, 1)
+            instance.text = 'Свет ВКЛ'
+            print("Включаем свет")
         else:
-            # Выключено - серый цвет
-            instance.background_color = (0.5, 0.5, 0.5, 1)  # Серый
-            instance.text = 'Свет'
-            # Здесь можно добавить код для выключения света
-            print("Свет выключен")
+            command = 'LIGHT_OFF' 
+            instance.background_color = (0.5, 0.5, 0.5, 1)
+            instance.text = 'Свет ВЫКЛ'
+            print("Выключаем свет")
+
+        success = self.send_command(command)
+
+        # Если команда не дошла - ВОЗВРАЩАЕМ состояние кнопки
+        if not success:
+            self.light_state = not self.light_state
+            if self.light_state:
+                instance.background_color = (0.5, 0.5, 0.5, 1)
+                instance.text = 'Свет ВЫКЛ'
+            else:
+                instance.background_color = (0.2, 0.6, 1, 1)
+                instance.text = 'Свет ВКЛ'
+            print("Ошибка отправки команды, состояние отменено")
 
     def send_command(self, command):
-        """Отправка команды на ESP32 через выбранный интерфейс"""
         if not self.connection_type:
             print("Ошибка: не выбран способ подключения")
             return False
@@ -184,104 +234,158 @@ class Controler(Screen):
             return False
 
     def _send_wifi_command(self, command):
-        """Отправка команды через Wi-Fi на ESP32"""
-        if not self.wifi_socket:
-            # Создаем сокет при первом использовании
-            self.wifi_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        max_retries = 2
+        
+        for attempt in range(max_retries):
             try:
-                # Подключаемся к ESP32 (IP может быть другим)
-                self.wifi_socket.connect(('192.168.4.1', 80))  # Стандартный IP ESP32 в режиме AP
-            except Exception as e:
-                print(f"Ошибка подключения Wi-Fi: {e}")
-                self.wifi_socket = None
-                return False
+                if self.wifi_socket is None:
+                    self.wifi_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    self.wifi_socket.settimeout(5.0)
+                    self.wifi_socket.connect(('192.168.4.1', 80))
+                    print("Wi-Fi соединение установлено")
                 
-        try:
-            self.wifi_socket.sendall(command.encode())
-            print(f"Команда {command} отправлена по Wi-Fi")
-            return True
-        except Exception as e:
-            print(f"Ошибка отправки Wi-Fi команды: {e}")
-            self.wifi_socket = None
-            return False
+                try:
+                    self.wifi_socket.send(b'PING')
+                except:
+                    print("Соединение разорвано, переподключаемся...")
+                    self.wifi_socket = None
+                    continue
+                
+                self.wifi_socket.sendall((command + '\n').encode('utf-8'))
+                
+                response = self.wifi_socket.recv(1024).decode('utf-8').strip()
+                print(f"Wi-Fi ответ: {response}")
+                
+                return True
+                
+            except socket.timeout:
+                print("Таймаут Wi-Fi соединения")
+                if self.wifi_socket:
+                    self.wifi_socket.close()
+                    self.wifi_socket = None
+                
+            except Exception as e:
+                print(f"Ошибка Wi-Fi (попытка {attempt + 1}): {e}")
+                if self.wifi_socket:
+                    self.wifi_socket.close()
+                    self.wifi_socket = None
+                
+                if attempt == max_retries - 1:
+                    return False
+                time.sleep(0.1)
+        
+        return False
 
     def _send_bluetooth_command(self, command):
-        """Отправка команды через Bluetooth на ESP32"""
-        if not self.bt_socket:
-            # Поиск устройства ESP32 по имени
-            target_name = "ESP32_BT"  # Замените на имя вашего ESP32 в Bluetooth
-            target_address = None
-            
-            print("Поиск Bluetooth устройств...")
-            nearby_devices = bluetooth.discover_devices()
-            
-            for addr in nearby_devices:
-                if target_name == bluetooth.lookup_name(addr):
-                    target_address = addr
-                    break
-                    
-            if not target_address:
-                print("ESP32 не найдено по Bluetooth")
-                return False
-                
-            # UUID для последовательного порта
-            uuid = "00001101-0000-1000-8000-00805F9B34FB"
-            
-            try:
-                self.bt_socket = bluetooth.BluetoothSocket(bluetooth.RFCOMM)
-                self.bt_socket.connect((target_address, 1))
-            except Exception as e:
-                print(f"Ошибка подключения Bluetooth: {e}")
-                self.bt_socket = None
-                return False
-                
+        if platform != 'android':
+            print("Bluetooth доступен только на Android")
+            return False
+
         try:
-            self.bt_socket.send(command.encode())
+            if self.bt_socket is None:
+                BluetoothAdapter = autoclass('android.bluetooth.BluetoothAdapter')
+                BluetoothDevice = autoclass('android.bluetooth.BluetoothDevice')
+                BluetoothSocket = autoclass('android.bluetooth.BluetoothSocket')
+                UUID = autoclass('java.util.UUID')
+
+                adapter = BluetoothAdapter.getDefaultAdapter()
+                if adapter is None:
+                    print("Bluetooth не поддерживается")
+                    return False
+
+                if not adapter.isEnabled():
+                    print("Bluetooth выключен")
+                    return False
+
+                # Ищем устройство
+                paired_devices = adapter.getBondedDevices()
+                target_device = None
+
+                for device in paired_devices:
+                    if device.getName() == "ESP32_Robot":
+                        target_device = device
+                        break
+                    
+                if target_device is None:
+                    print("ESP32_Robot не найден в сопряженных устройствах")
+                    return False
+
+                # Создаем socket
+                uuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")  # Standard SerialPortService ID
+                self.bt_socket = target_device.createRfcommSocketToServiceRecord(uuid)
+
+                # Подключаемся
+                self.bt_socket.connect()
+                print("Bluetooth подключен")
+
+            # Отправляем команду
+            output_stream = self.bt_socket.getOutputStream()
+            output_stream.write((command + '\n').encode('utf-8'))
+            output_stream.flush()
+
             print(f"Команда {command} отправлена по Bluetooth")
             return True
+
         except Exception as e:
-            print(f"Ошибка отправки Bluetooth команды: {e}")
-            self.bt_socket = None
+            print(f"Ошибка Bluetooth: {e}")
+            if self.bt_socket:
+                try:
+                    self.bt_socket.close()
+                except:
+                    pass
+                self.bt_socket = None
             return False
 
     def is_connected_to_esp_wifi(self):
-        """Проверяет, подключен ли телефон к Wi-Fi сети ESP32"""
-        if platform == 'android':
+        if platform != 'android':
             try:
-                from jnius import autoclass
-                Context = autoclass('android.content.Context')
-                WifiManager = autoclass('android.net.wifi.WifiManager')
-                
-                activity = autoclass('org.kivy.android.PythonActivity').mActivity
-                wifi_manager = activity.getSystemService(Context.WIFI_SERVICE)
-                
-                if wifi_manager.isWifiEnabled():
-                    wifi_info = wifi_manager.getConnectionInfo()
-                    ssid = wifi_info.getSSID().strip('"')
-                    return ssid.startswith('ESP32_')  # Замените на SSID вашей ESP32
+                test_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                test_socket.settimeout(1)
+                test_socket.connect(('192.168.4.1', 80))
+                test_socket.close()
+                return True
             except:
-                pass
-        
+                return False
+
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(('8.8.8.8', 80))
-            ip_address = s.getsockname()[0]
-            s.close()
-            return ip_address.startswith('192.168.4.')
-        except:
+            from jnius import cast
+            Context = autoclass('android.content.Context')
+            PythonActivity = autoclass('org.kivy.android.PythonActivity')
+            context = PythonActivity.mActivity
+
+            wifi_manager = cast('android.net.wifi.WifiManager', 
+                            context.getSystemService(Context.WIFI_SERVICE))
+
+            if wifi_manager is None:
+                return False
+
+            wifi_info = wifi_manager.getConnectionInfo()
+            if wifi_info is None:
+                return False
+
+            ssid = wifi_info.getSSID().replace('"', '')
+            return ssid == 'ESP32_Robot'
+
+        except Exception as e:
+            print(f"Ошибка проверки Wi-Fi: {e}")
             return False
 
     def is_bluetooth_available(self):
-        """Проверяет, доступен ли Bluetooth"""
-        if platform == 'android':
-            try:
-                from jnius import autoclass
-                BluetoothAdapter = autoclass('android.bluetooth.BluetoothAdapter')
-                adapter = BluetoothAdapter.getDefaultAdapter()
-                return adapter is not None and adapter.isEnabled()
-            except:
+        if platform != 'android':
+            return False
+
+        try:
+            BluetoothAdapter = autoclass('android.bluetooth.BluetoothAdapter')
+            adapter = BluetoothAdapter.getDefaultAdapter()
+
+            if adapter is None:
                 return False
-        return False  # Для других платформ пока считаем, что Bluetooth недоступен
+
+            return adapter.isEnabled()
+
+        except Exception as e:
+            print(f"Ошибка проверки Bluetooth: {e}")
+            return False
 
     def show_connection_options(self, instance=None):
         modal = ModalView(size_hint=(1, 0.4), 
@@ -293,7 +397,6 @@ class Controler(Screen):
                             spacing=10,
                             padding=10)
         
-        # Настройка кнопки Wi-Fi
         wifi_connected = self.is_connected_to_esp_wifi()
         wifi_text = "Wi-Fi" if wifi_connected else "Wi-Fi (не подключено)"
         wifi_color = (0.2, 0.6, 1, 1) if wifi_connected else (0.7, 0.7, 0.7, 1)
@@ -302,7 +405,6 @@ class Controler(Screen):
                         background_color=wifi_color,
                         disabled=not wifi_connected)
         
-        # Настройка кнопки Bluetooth
         bt_available = self.is_bluetooth_available()
         bt_text = "Bluetooth" if bt_available else "Bluetooth (не подключено)"
         bt_color = (0.4, 0.8, 0.4, 1) if bt_available else (0.7, 0.7, 0.7, 1)
@@ -334,8 +436,65 @@ class Controler(Screen):
         anim.start(modal)
     
     def select_connection(self, method, modal):
+        if method == 'Wi-Fi' and not self.is_connected_to_esp_wifi():
+            print("Подключитесь к Wi-Fi сети ESP32_Robot")
+            modal.dismiss()
+            return
+            
+        if method == 'Bluetooth' and not self.is_bluetooth_available():
+            print("Включите Bluetooth или предоставьте разрешения")
+            modal.dismiss()
+            return
+        
+        self.connection_type = method
         print(f"Выбран способ подключения: {method}")
+        
+        self.start_connection_monitor()
         modal.dismiss()
+
+    def start_connection_monitor(self):
+        if self.connection_check_timer is None:
+            self.connection_check_timer = Clock.schedule_interval(self.check_connections, 10)
+
+    def check_connections(self, dt):
+        if self.connection_type == 'Wi-Fi' and self.wifi_socket:
+            try:
+                self.wifi_socket.settimeout(0.1)
+                self.wifi_socket.send(b'')
+            except:
+                print("Wi-Fi соединение неактивно, переподключаемся...")
+                if self.wifi_socket:
+                    self.wifi_socket.close()
+                    self.wifi_socket = None
+        
+        elif self.connection_type == 'Bluetooth' and self.bt_socket:
+            try:
+                pass
+            except:
+                if self.bt_socket:
+                    self.bt_socket.close()
+                    self.bt_socket = None
+
+    def disconnect_all(self):
+        if self.connection_check_timer:
+            self.connection_check_timer.cancel()
+            self.connection_check_timer = None
+        
+        if self.wifi_socket:
+            try:
+                self.wifi_socket.close()
+            except:
+                pass
+            self.wifi_socket = None
+        
+        if self.bt_socket:
+            try:
+                self.bt_socket.close()
+            except:
+                pass
+            self.bt_socket = None
+        
+        print("Все соединения закрыты")
 
 if __name__ == "__main__":
     MyApp().run()
